@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Speed Logger</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-gray-950 text-white min-h-screen p-8">
+
+    <h1 class="text-2xl font-bold mb-8 text-white">Network Speed Logger</h1>
+
+    <!--  ======== STATS BAR ======== -->
+    <!-- 7 cards, each filled in by JS once /api/results responds.
+         Values start as "--" and get replaces in loadData() below -->
+    <div class="grid grid-cols-7 gap-4 mb-8">
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Latest</p>
+            <p id="stat-latest" class="text-2xl font-bold text-blue-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">Mbps</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Average</p>
+            <p id="stat-avg" class="text-2xl font-bold text-green-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">Mbps</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Best</p>
+            <p id="stat-best" class="text-2xl font-bold text-emerald-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">Mbps</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Worst</p>
+            <p id="stat-worst" class="text-2xl font-bold text-red-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">Mbps</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Latency</p>
+            <p id="stat-latency" class="text-2xl font-bold text-purple-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">ms</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Jitter</p>
+            <p id="stat-jitter" class="text-2xl font-bold text-yellow-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">ms</p>
+        </div>
+        <div class="bg-gray-900 rounded-xl p-5">
+            <p class="text-gray-400 text-sm mb-1">Packet Loss</p>
+            <p id="stat-packet-loss" class="text-2xl font-bold text-orange-400">--</p>
+            <p class="text-gray-500 text-xs mt-1">%</p>
+        </div>
+    </div>
+
+    <!--  ======== SPEED CHART ======== -->
+    <!-- single line chart of download speed across the fetched results -->
+    <div class="bg-gray-900 rounded-xl p-6 mb-8">
+        <h2 class="text-gray-400 text-sm mb-4">Speed Over Time</h2>
+        <canvas id="speedChart" height="80"></canvas>
+    </div>
+
+    <!--  ======== LATENCY & JITTER CHART ======== -->
+    <!-- two lines on one canvas - latency (purple) and jitter (yellow) -->
+    <div class="bg-gray-900 rounded-xl p-6 mb-8">
+        <h2 class="text-gray-400 text-sm mb-1">Latency & Jitter Over Time</h2>
+        <div class="flex gap-4 mb-4">
+            <span class="text-xs flex items-center gap-1">
+                <span style="display:inline-block;width:12px;height:2px;background:#c084fc;"></span>
+                Latency
+            </span>
+            <span class="text-xs flex items-center gap-1">
+                <span style="display:inline-block;width:12px;height:2px;background:#facc15;"></span>
+                Jitter
+            </span>
+        </div>
+        <canvas id="latencyChart" height="80"></canvas>
+    </div>
+
+    <!--  ======== HEATMAP ======== -->
+    <!-- empty div, fully built and injected by loadHeatMap() -->
+    <div class="bg-gray-900 rounded-xl p-6 mb-8">
+        <h2 class="text-gray-400 text-sm mb-6">Speed by Day & Hour</h2>
+        <div class="overflow-x-auto">
+            <div id="heatmap"></div>
+        </div>
+    </div>
+
+    <!--  ======== RESULTS TABLE ======== -->
+    <!-- header is static HTML, rows are generated in JS and appended to #results-table -->
+    <div class="bg-gray-900 rounded-xl p-6">
+        <h2 class="text-gray-400 text-sm mb-4">Recent Results</h2>
+        <table class="w-full text-sm">
+            <thead>
+                <tr class="text-gray-500 text-left border-b border-gray-800">
+                    <th class="pb-3">Timestamp</th>
+                    <th class="pb-3">Speed (Mbps)</th>
+                    <th class="pb-3">Latency (ms)</th>
+                    <th class="pb-3">Jitter (ms)</th>
+                    <th class="pb-3">Packet Loss (%)</th>
+                </tr>
+            </thead>
+            <tbody id="results-table"></tbody>
+        </table>
+    </div>
+
+    <script>
+        // ======== HEATMAP BUILDER ========
+        // fetches /api/heatmap (day/hour averages) and build a 7x24 grid of coloured divs
+        async function loadHeatmap() {
+            const res  = await fetch('/api/heatmap');
+            const data = await res.json();
+
+            // build a lookup table: lookup[dayNumber][hourString] = avg mbps
+            // also track the fastest speed seen, used to scale the colour gradient
+            const lookup = {};
+            let maxMbps  = 0;
+            data.forEach(d => {
+                if (!lookup[d.day]) lookup[d.day] = {};
+                lookup[d.day][String(d.hour).padStart(2, '0')] = d.mbps;
+                if (d.mbps > maxMbps) maxMbps = d.mbps;
+            });
+
+            // backend returns Sudnay=0..Saturday=6 but we want to display Monday first,
+            // so dayIndex remaps display order
+            const days     = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+            const dayIndex = [1, 2, 3, 4, 5, 6, 0];
+            const hours    = Array.from({ length: 24 }, (_, i) => i);
+
+            // grid is one big HTML string, then inject it all at once
+            let html = '<div style="display:grid; grid-template-columns: 40px repeat(24, 1fr); gap: 2px;">';
+
+            // hour numbers across the top
+            html += '<div></div>';
+            hours.forEach(h => {
+                html += `<div class="text-gray-500 text-center" style="font-size:10px">${h}</div>`;
+            });
+        
+            // one row per day - day label first, then 24 coloured (or empty) cells
+            days.forEach((dayName, i) => {
+                const dayIdx = dayIndex[i];
+                html += `<div class="text-gray-500 flex items-center" style="font-size:11px">${dayName}</div>`;
+                hours.forEach(h => {
+                    const val = lookup[dayIdx]?.[String(h).padStart(2, '0')];
+                    if (val === undefined) {
+                            // no test ran in this slot
+                        html += `<div style="height:28px; border-radius:3px; background:#1f2937;" title="No data"></div>`;
+                    } else {
+                        // colour scale: red (slow) -> yellow (mid) -> green (fast),
+                        const ratio = Math.min(val / maxMbps, 1);
+                        let r, g, b;
+
+                        if (ratio < 0.5) {
+                            // red to yellow (0.0 → 0.5)
+                            const t = ratio / 0.5;
+                            r = 220;
+                            g = Math.round(180 * t);
+                            b = 0;
+                        } else {
+                            // yellow to green (0.5 → 1.0)
+                            const t = (ratio - 0.5) / 0.5;
+                            r = Math.round(220 * (1 - t));
+                            g = 180;
+                            b = 0;
+                        }
+
+                        const bg = `rgb(${r},${g},${b})`;
+                        html += `<div style="height:28px; border-radius:3px; background:rgb(${r},${g},60);" title="${val.toFixed(1)} Mbps"></div>`;
+                    }
+                });
+            });
+
+            html += '</div>';
+            document.getElementById('heatmap').innerHTML = html;
+        }
+
+        // ======== MAIN DATA LOADER ========
+        // fetches /api/results, then refreshes the stat cards, both charts, and the 
+        // results table. called once on page load and then every minute
+        async function loadData() {
+            // clear out anything from the previous refresh before redrawing
+            document.getElementById('results-table').innerHTML = '';
+            if (window.myChart instanceof Chart)      window.myChart.destroy();
+            
+        if (window.latencyChart instanceof Chart) window.latencyChart.destroy();
+
+            const res  = await fetch('/api/results');
+            const data = await res.json(); // array of {timestamp, mbps, latency, jitter, packet_loss}
+
+            if (data.length === 0) return; // nothing recorded yet
+
+            // --- stat cards ---
+            // data comes back newest-first
+            const speeds  = data.map(d => d.mbps);
+            const avg     = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+            const latest  = data[0];
+
+            document.getElementById('stat-latest').textContent      = latest.mbps.toFixed(2);
+            document.getElementById('stat-avg').textContent         = avg.toFixed(2);
+            document.getElementById('stat-best').textContent        = Math.max(...speeds).toFixed(2);
+            document.getElementById('stat-worst').textContent       = Math.min(...speeds).toFixed(2);
+            document.getElementById('stat-latency').textContent     = latest.latency ? latest.latency.toFixed(1) : '--';
+            document.getElementById('stat-jitter').textContent      = latest.jitter ? latest.jitter.toFixed(1) : '--';
+            document.getElementById('stat-packet-loss').textContent = latest.packet_loss !== undefined ? latest.packet_loss.toFixed(1) : '--';
+
+            // --- charts ---
+            const chartData = [...data].reverse();
+            
+            const chartOptions = {
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: {
+                        ticks: { color: '#6b7280', maxTicksLimit: 8 },
+                        grid:  { color: '#1f2937' }
+                    },
+                    y: {
+                        ticks: { color: '#6b7280' },
+                        grid:  { color: '#1f2937' }
+                    }
+                }
+            };
+
+            // speed chart - single line, filled area under it
+            window.myChart = new Chart(document.getElementById('speedChart'), {
+                type: 'line',
+                data: {
+                    labels: chartData.map(d => d.timestamp),
+                    datasets: [{
+                        label: 'Mbps',
+                        data: chartData.map(d => d.mbps),
+                        borderColor: '#60a5fa',
+                        backgroundColor: 'rgba(96, 165, 250, 0.1)',
+                        borderWidth: 2,
+                        pointRadius: 3,
+                        fill: true,
+                        tension: 0.3
+                    }]
+                },
+                options: chartOptions
+            });
+
+            // latency + jitter chart — two datasets, one canvas
+            window.latencyChart = new Chart(document.getElementById('latencyChart'), {
+                type: 'line',
+                data: {
+                    labels: chartData.map(d => d.timestamp),
+                    datasets: [
+                        {
+                            label: 'Latency',
+                            data: chartData.map(d => d.latency),
+                            borderColor: '#c084fc',
+                            backgroundColor: 'rgba(192, 132, 252, 0.05)',
+                            borderWidth: 2,
+                            pointRadius: 2,
+                            fill: false,
+                            tension: 0.3
+                        },
+                        {
+                            label: 'Jitter',
+                            data: chartData.map(d => d.jitter),
+                            borderColor: '#facc15',
+                            backgroundColor: 'rgba(250, 204, 21, 0.05)',
+                            borderWidth: 2,
+                            pointRadius: 2,
+                            fill: false,
+                            tension: 0.3
+                        }
+                    ]
+                },
+                options: {
+                    ...chartOptions,
+                    plugins: {
+                        legend: { display: false } // we have our own legend above
+                    }
+                }
+            });
+
+            // --- results table ---
+            // buids one <tr> per result and appends it to the body
+            const tbody = document.getElementById('results-table');
+            data.forEach(d => {
+                const row = document.createElement('tr');
+                row.className = 'border-b border-gray-800 text-gray-300';
+                row.innerHTML = `
+                    <td class="py-3">${d.timestamp}</td>
+                    <td class="py-3 font-mono">${d.mbps.toFixed(2)}</td>
+                    <td class="py-3 font-mono">${d.latency ? d.latency.toFixed(1) : '--'}</td>
+                    <td class="py-3 font-mono">${d.jitter ? d.jitter.toFixed(1) : '--'}</td>
+                    <td class="py-3 font-mono">${d.packet_loss !== undefined ? d.packet_loss.toFixed(1) : '--'}</td>
+                `;
+                tbody.appendChild(row);
+            });
+            // refresh the heatmap too, every time the rest of the dashboard refreshes
+            loadHeatmap();
+        }
+
+        // refresh everything every 60s, plus once immediately on page load
+        setInterval(loadData, 60000);
+        loadData();
+    </script>
+
+    <p class="text-center text-gray-600 text-xs mt-8">Built by Sebastians Zudie · 2026</p>
+
+</body>
+</html>

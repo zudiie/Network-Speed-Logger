@@ -1,0 +1,5 @@
+speedlog.db
+speedlogger
+*.o
+.DS_Store
+speedtest
